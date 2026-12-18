@@ -3,13 +3,26 @@
 const crypto = require('crypto');
 const { BOARD, GROUPS, RAILS, UTILS } = require('./public/board.js');
 
-const START_MONEY = 1500;
 const GO_SALARY = 200;
 const JAIL_POS = 10;
 const JAIL_FINE = 50;
-const PIECES = ['🚗', '🎩', '🐕', '🚢', '👢', '🦆'];
+// Fichas: el índice de ficha define emoji, modelo 3D y color.
+const PIECES = ['🚗', '🎩', '🚢', '👢', '🚀', '♟️'];
 const PCOLORS = ['#e74c3c', '#3498db', '#27ae60', '#f1c40f', '#9b59b6', '#e67e22'];
 const OWNABLE = new Set(['prop', 'rail', 'util']);
+
+const DEFAULTS = { startMoney: 1500, parkingPot: false, doubleGo: false, auctions: true, jailRent: true };
+const START_OPTIONS = [1000, 1500, 2000, 2500, 3000];
+function cleanSettings(s) {
+  s = s && typeof s === 'object' ? s : {};
+  return {
+    startMoney: START_OPTIONS.includes(s.startMoney) ? s.startMoney : DEFAULTS.startMoney,
+    parkingPot: typeof s.parkingPot === 'boolean' ? s.parkingPot : DEFAULTS.parkingPot,
+    doubleGo: typeof s.doubleGo === 'boolean' ? s.doubleGo : DEFAULTS.doubleGo,
+    auctions: typeof s.auctions === 'boolean' ? s.auctions : DEFAULTS.auctions,
+    jailRent: typeof s.jailRent === 'boolean' ? s.jailRent : DEFAULTS.jailRent,
+  };
+}
 
 const rnd = (n) => crypto.randomInt(n);
 const shuffle = (a) => {
@@ -58,14 +71,20 @@ const CHEST = [
 ];
 
 class Game {
-  constructor(names) {
+  // players: [{ name, piece }] o lista de nombres
+  constructor(players, settings) {
+    this.s = cleanSettings(settings);
     this.id = crypto.randomBytes(4).toString('hex');
-    this.players = names.map((name, i) => ({
-      name, color: PCOLORS[i], emoji: PIECES[i], money: START_MONEY, pos: 0,
-      inJail: false, jailTurns: 0, jailRefs: [], bankrupt: false,
-    }));
+    this.players = players.map((pl, i) => {
+      const name = typeof pl === 'string' ? pl : pl.name;
+      const piece = typeof pl === 'object' && Number.isInteger(pl.piece) && pl.piece >= 0 && pl.piece < PIECES.length ? pl.piece : i;
+      return {
+        name, piece, color: PCOLORS[piece], emoji: PIECES[piece], money: this.s.startMoney, pos: 0,
+        inJail: false, jailTurns: 0, jailRefs: [], bankrupt: false,
+      };
+    });
     this.props = BOARD.map((sq) => (OWNABLE.has(sq.t) ? { owner: null, houses: 0, mortgaged: false } : null));
-    this.turn = rnd(names.length);
+    this.turn = rnd(this.players.length);
     this.phase = 'roll'; // roll | buy | auction | debt | end | over
     this.dice = [1, 1];
     this.rollSeq = 0;
@@ -77,19 +96,24 @@ class Game {
     this.trade = null;
     this.tradeSeq = 0;
     this.winner = null;
+    this.outOrder = [];
+    this.pot = 0;
+    this.turnCount = 1;
     this.log = [];
     this.logSeq = 0;
     this.lastCard = null;
+    this.cardSeq = 0;
     this.decks = {
       chance: shuffle(CHANCE.map((_, i) => i)),
       chest: shuffle(CHEST.map((_, i) => i)),
     };
-    this.say(`🎲 ¡Empieza la partida! Comienza ${this.players[this.turn].name}.`);
+    this.say(`🎲 ¡Empieza la partida! Comienza ${this.players[this.turn].name}.`, 'start', this.turn);
   }
 
   // ---------- utilidades ----------
-  say(text) {
-    this.log.push({ id: ++this.logSeq, text });
+  // k: tipo de evento (para sonidos y estilo en el cliente); p: jugador; to: receptor.
+  say(text, k = 'info', p = null, to = null) {
+    this.log.push({ id: ++this.logSeq, text, k, p, to });
     if (this.log.length > 80) this.log.shift();
   }
   alive() { return this.players.map((_, i) => i).filter((i) => !this.players[i].bankrupt); }
@@ -104,6 +128,7 @@ class Game {
     if (d.each) return d.each * this.alive().filter((i) => i !== d.player).length;
     return d.amount;
   }
+  toBank(amount) { if (this.s.parkingPot) this.pot += amount; }
 
   rentFor(idx) {
     const sq = BOARD[idx], st = this.props[idx];
@@ -142,6 +167,7 @@ class Game {
       case 'tradeaccept': return this.aTradeAccept(pi);
       case 'tradedecline': return this.aTradeEnd(pi, false);
       case 'tradecancel': return this.aTradeEnd(pi, true);
+      case 'tradecounter': return this.aTradeCounter(pi, d);
       default: return 'Acción desconocida.';
     }
   }
@@ -155,20 +181,20 @@ class Game {
     this.dice = [d1, d2];
     this.rollSeq++;
     this.lastCard = null;
-    this.say(`🎲 ${p.name} saca ${d1} y ${d2}${dbl ? ' (¡dobles!)' : ''}.`);
+    this.say(`🎲 ${p.name} saca ${d1} y ${d2}${dbl ? ' (¡dobles!)' : ''}.`, 'roll', pi);
     this.phase = 'moving';
 
     if (p.inJail) {
       if (dbl) {
         p.inJail = false; p.jailTurns = 0; this.extraRoll = false;
-        this.say(`🔓 ${p.name} sale de la cárcel con dobles.`);
+        this.say(`🔓 ${p.name} sale de la cárcel con dobles.`, 'free', pi);
         this.moveAndLand(pi, d1 + d2);
         this.settle();
         return null;
       }
       p.jailTurns++;
       if (p.jailTurns >= 3) {
-        this.say(`⛓️ Tercer intento fallido: ${p.name} paga la fianza de ${money(JAIL_FINE)} y sale.`);
+        this.say(`⛓️ Tercer intento fallido: ${p.name} paga la fianza de ${money(JAIL_FINE)} y sale.`, 'info', pi);
         if (this.charge(pi, JAIL_FINE, null, 'fianza', { then: { type: 'jailMove', steps: d1 + d2 } })) {
           p.inJail = false; p.jailTurns = 0;
           this.moveAndLand(pi, d1 + d2);
@@ -176,7 +202,7 @@ class Game {
         this.settle();
         return null;
       }
-      this.say(`⛓️ ${p.name} sigue en la cárcel (intento ${p.jailTurns}/3).`);
+      this.say(`⛓️ ${p.name} sigue en la cárcel (intento ${p.jailTurns}/3).`, 'info', pi);
       this.extraRoll = false;
       this.phase = 'end';
       return null;
@@ -185,7 +211,7 @@ class Game {
     if (dbl) {
       this.doubles++;
       if (this.doubles >= 3) {
-        this.say(`🚨 ${p.name} saca dobles tres veces seguidas y va a la cárcel.`);
+        this.say(`🚨 ${p.name} saca dobles tres veces seguidas.`, 'info', pi);
         this.sendToJail(pi);
         this.settle();
         return null;
@@ -205,7 +231,7 @@ class Game {
     if (p.money < sq.price) return 'No tienes suficiente dinero.';
     p.money -= sq.price;
     this.props[this.buy].owner = pi;
-    this.say(`🏷️ ${p.name} compra ${sq.name} por ${money(sq.price)}.`);
+    this.say(`🏷️ ${p.name} compra ${sq.name} por ${money(sq.price)}.`, 'buy', pi);
     this.buy = null;
     this.phase = 'moving';
     this.settle();
@@ -213,8 +239,12 @@ class Game {
   }
 
   aDecline(pi) {
-    if (pi !== this.turn || this.phase !== 'buy') return 'No hay nada que subastar ahora.';
-    this.startAuction(this.buy);
+    if (pi !== this.turn || this.phase !== 'buy') return 'No hay nada que rechazar ahora.';
+    if (this.s.auctions) { this.startAuction(this.buy); return null; }
+    this.say(`${this.players[pi].name} decide no comprar ${BOARD[this.buy].name}.`, 'info', pi);
+    this.buy = null;
+    this.phase = 'moving';
+    this.settle();
     return null;
   }
 
@@ -230,7 +260,8 @@ class Game {
     if (pi !== this.turn || this.phase !== 'roll' || !p.inJail) return 'No puedes pagar la fianza ahora.';
     if (p.money < JAIL_FINE) return 'No tienes suficiente dinero.';
     p.money -= JAIL_FINE; p.inJail = false; p.jailTurns = 0;
-    this.say(`🔓 ${p.name} paga ${money(JAIL_FINE)} y sale de la cárcel.`);
+    this.toBank(JAIL_FINE);
+    this.say(`🔓 ${p.name} paga ${money(JAIL_FINE)} y sale de la cárcel.`, 'free', pi);
     return null;
   }
 
@@ -241,7 +272,7 @@ class Game {
     const ref = p.jailRefs.pop();
     this.decks[ref.deck].push(ref.ci);
     p.inJail = false; p.jailTurns = 0;
-    this.say(`🃏 ${p.name} usa su carta y sale de la cárcel.`);
+    this.say(`🃏 ${p.name} usa su carta y sale de la cárcel.`, 'free', pi);
     return null;
   }
 
@@ -261,23 +292,23 @@ class Game {
       if (grp.some((j) => this.props[j].houses < st.houses)) return 'Debes construir de forma pareja en el grupo.';
       if (p.money < sq.house) return 'No tienes suficiente dinero.';
       p.money -= sq.house; st.houses++;
-      this.say(`🏗️ ${p.name} construye ${st.houses === 5 ? 'un hotel' : 'una casa'} en ${sq.name}.`);
+      this.say(`🏗️ ${p.name} construye ${st.houses === 5 ? 'un hotel' : 'una casa'} en ${sq.name}.`, 'build', pi);
     } else if (a === 'sellhouse') {
       if (!grp || st.houses <= 0) return 'No hay edificios que vender.';
       if (grp.some((j) => this.props[j].houses > st.houses)) return 'Debes vender de forma pareja en el grupo.';
       p.money += sq.house / 2; st.houses--;
-      this.say(`🔨 ${p.name} vende ${st.houses === 4 ? 'un hotel' : 'una casa'} de ${sq.name} por ${money(sq.house / 2)}.`);
+      this.say(`🔨 ${p.name} vende ${st.houses === 4 ? 'un hotel' : 'una casa'} de ${sq.name} por ${money(sq.house / 2)}.`, 'sell', pi);
     } else if (a === 'mortgage') {
       if (st.mortgaged) return 'Ya está hipotecada.';
       if (grp && grp.some((j) => this.props[j].houses > 0)) return 'Vende primero los edificios del grupo.';
       p.money += sq.mortgage; st.mortgaged = true;
-      this.say(`🏦 ${p.name} hipoteca ${sq.name} y recibe ${money(sq.mortgage)}.`);
+      this.say(`🏦 ${p.name} hipoteca ${sq.name} y recibe ${money(sq.mortgage)}.`, 'mortgage', pi);
     } else {
       if (!st.mortgaged) return 'No está hipotecada.';
       const cost = Math.ceil(sq.mortgage * 1.1);
       if (p.money < cost) return `Necesitas ${money(cost)} para deshipotecar.`;
       p.money -= cost; st.mortgaged = false;
-      this.say(`🏦 ${p.name} deshipoteca ${sq.name} por ${money(cost)}.`);
+      this.say(`🏦 ${p.name} deshipoteca ${sq.name} por ${money(cost)}.`, 'mortgage', pi);
     }
     if (this.phase === 'debt') this.tryPayDebt();
     return null;
@@ -298,7 +329,7 @@ class Game {
     if (!isInt(amount, 1e7) || amount <= a.bid) return `Debes pujar más de ${money(a.bid)}.`;
     if (amount > this.players[pi].money) return 'No tienes tanto dinero.';
     a.bid = amount; a.bidder = pi;
-    this.say(`🔨 ${this.players[pi].name} puja ${money(amount)} por ${BOARD[a.square].name}.`);
+    this.say(`🔨 ${this.players[pi].name} puja ${money(amount)} por ${BOARD[a.square].name}.`, 'bid', pi);
     a.cur = (a.cur + 1) % a.order.length;
     this.auctionCheck();
     return null;
@@ -308,7 +339,7 @@ class Game {
     const a = this.auction;
     if (this.phase !== 'auction' || !a) return 'No hay ninguna subasta.';
     if (a.order[a.cur] !== pi) return 'No es tu turno de pujar.';
-    this.say(`✋ ${this.players[pi].name} se retira de la subasta.`);
+    this.say(`✋ ${this.players[pi].name} se retira de la subasta.`, 'info', pi);
     this.auctionRemove(pi);
     return null;
   }
@@ -323,7 +354,7 @@ class Game {
     this.auction = { square: idx, order, cur: 0, bid: 0, bidder: null };
     this.buy = null;
     this.phase = 'auction';
-    this.say(`🔨 Subasta de ${BOARD[idx].name}.`);
+    this.say(`🔨 Subasta de ${BOARD[idx].name}.`, 'auction');
     this.auctionCheck();
   }
 
@@ -342,7 +373,7 @@ class Game {
     const a = this.auction;
     if (!a) return;
     if (a.order.length === 0) {
-      this.say(`Nadie puja: ${BOARD[a.square].name} queda sin dueño.`);
+      this.say(`Nadie puja: ${BOARD[a.square].name} queda sin dueño.`, 'info');
       this.auction = null; this.phase = 'moving'; this.settle();
       return;
     }
@@ -350,14 +381,14 @@ class Game {
       const w = this.players[a.bidder];
       w.money -= a.bid;
       this.props[a.square].owner = a.bidder;
-      this.say(`🏷️ ${w.name} gana la subasta y se queda con ${BOARD[a.square].name} por ${money(a.bid)}.`);
+      this.say(`🏷️ ${w.name} gana la subasta y se queda con ${BOARD[a.square].name} por ${money(a.bid)}.`, 'buy', a.bidder);
       this.auction = null; this.phase = 'moving'; this.settle();
       return;
     }
     const actor = a.order[a.cur];
     if (actor === a.bidder) { a.cur = (a.cur + 1) % a.order.length; return this.auctionCheck(); }
     if (this.players[actor].money <= a.bid) {
-      this.say(`✋ ${this.players[actor].name} no puede pujar más y se retira.`);
+      this.say(`✋ ${this.players[actor].name} no puede pujar más y se retira.`, 'info', actor);
       this.auctionRemove(actor);
     }
   }
@@ -396,7 +427,7 @@ class Game {
     const err = this.checkTrade(t);
     if (err) return err;
     this.trade = t;
-    this.say(`🤝 ${this.players[pi].name} propone un trato a ${this.players[to].name}.`);
+    this.say(`🤝 ${this.players[pi].name} propone un trato a ${this.players[to].name}.`, 'trade', pi, to);
     return null;
   }
 
@@ -418,8 +449,21 @@ class Game {
     for (let k = 0; k < t.give.cards; k++) B.jailRefs.push(A.jailRefs.pop());
     for (let k = 0; k < t.want.cards; k++) A.jailRefs.push(B.jailRefs.pop());
     this.trade = null;
-    this.say(`🤝 ${A.name} y ${B.name} cierran un trato.`);
+    this.say(`🤝 ${A.name} y ${B.name} cierran un trato.`, 'tradeok', t.from, t.to);
     if (this.phase === 'debt') this.tryPayDebt();
+    return null;
+  }
+
+  // El receptor responde con una propuesta distinta que sustituye a la original.
+  aTradeCounter(pi, d) {
+    const old = this.trade;
+    if (!old || old.to !== pi) return 'No hay ningún trato que contestar.';
+    this.trade = null;
+    const err = this.aTradeOffer(pi, { ...d, to: old.from });
+    if (err) { this.trade = old; return err; }
+    const last = this.log[this.log.length - 1];
+    last.text = `🔁 ${this.players[pi].name} hace una contraoferta a ${this.players[old.from].name}.`;
+    this.trade.counter = true;
     return null;
   }
 
@@ -428,28 +472,31 @@ class Game {
     if (!t) return 'No hay ningún trato.';
     if (cancel ? t.from !== pi : t.to !== pi) return 'No puedes hacer eso.';
     this.trade = null;
-    this.say(cancel ? `🤝 ${this.players[pi].name} cancela su propuesta.` : `🤝 ${this.players[pi].name} rechaza el trato.`);
+    this.say(cancel ? `🤝 ${this.players[pi].name} cancela su propuesta.` : `🤝 ${this.players[pi].name} rechaza el trato.`, 'info', pi);
     return null;
   }
 
   // ---------- movimiento y casillas ----------
+  collectGo(pi, exact) {
+    const p = this.players[pi];
+    const amount = exact && this.s.doubleGo ? GO_SALARY * 2 : GO_SALARY;
+    p.money += amount;
+    this.say(exact && this.s.doubleGo
+      ? `💰 ${p.name} cae justo en la Salida y cobra ${money(amount)}.`
+      : `💰 ${p.name} pasa por la Salida y cobra ${money(amount)}.`, 'go', pi);
+  }
+
   moveAndLand(pi, steps) {
     const p = this.players[pi];
     const np = p.pos + steps;
-    if (np >= 40) {
-      p.money += GO_SALARY;
-      this.say(`💰 ${p.name} pasa por la Salida y cobra ${money(GO_SALARY)}.`);
-    }
+    if (np >= 40) this.collectGo(pi, np % 40 === 0);
     p.pos = np % 40;
     this.land(pi);
   }
 
   advanceTo(pi, to, ctx) {
     const p = this.players[pi];
-    if (to < p.pos) {
-      p.money += GO_SALARY;
-      this.say(`💰 ${p.name} pasa por la Salida y cobra ${money(GO_SALARY)}.`);
-    }
+    if (to < p.pos) this.collectGo(pi, to === 0);
     p.pos = to;
     this.land(pi, ctx);
   }
@@ -458,7 +505,7 @@ class Game {
     const p = this.players[pi];
     p.pos = JAIL_POS; p.inJail = true; p.jailTurns = 0;
     this.extraRoll = false;
-    this.say(`🚔 ${p.name} va a la cárcel.`);
+    this.say(`🚔 ${p.name} va a la cárcel.`, 'jail', pi);
   }
 
   land(pi, ctx = {}) {
@@ -468,16 +515,20 @@ class Game {
       case 'prop': case 'rail': case 'util': {
         if (st.owner === null) {
           this.phase = 'buy'; this.buy = idx;
-          this.say(`📍 ${p.name} cae en ${sq.name} (libre por ${money(sq.price)}).`);
+          this.say(`📍 ${p.name} cae en ${sq.name} (libre por ${money(sq.price)}).`, 'land', pi);
           return;
         }
-        if (st.owner === pi) { this.say(`📍 ${p.name} cae en ${sq.name}, que ya es suya.`); return; }
-        if (st.mortgaged) { this.say(`📍 ${p.name} cae en ${sq.name} (hipotecada): no paga alquiler.`); return; }
+        if (st.owner === pi) { this.say(`📍 ${p.name} cae en ${sq.name}, que ya es suya.`, 'info', pi); return; }
+        if (st.mortgaged) { this.say(`📍 ${p.name} cae en ${sq.name} (hipotecada): no paga alquiler.`, 'info', pi); return; }
+        if (!this.s.jailRent && this.players[st.owner].inJail) {
+          this.say(`📍 ${p.name} cae en ${sq.name}, pero su dueño está en la cárcel: no paga alquiler.`, 'info', pi);
+          return;
+        }
         let rent;
         if (sq.t === 'util' && ctx.utilTen) {
           const t = rnd(6) + rnd(6) + 2;
           rent = 10 * t;
-          this.say(`🎲 ${p.name} tira ${t} para pagar la compañía.`);
+          this.say(`🎲 ${p.name} tira ${t} para pagar la compañía.`, 'info', pi);
         } else {
           rent = this.rentFor(idx);
           if (ctx.railDouble) rent *= 2;
@@ -486,13 +537,20 @@ class Game {
         return;
       }
       case 'tax':
-        this.say(`📍 ${p.name} cae en ${sq.name}.`);
+        this.say(`📍 ${p.name} cae en ${sq.name}.`, 'info', pi);
         this.charge(pi, sq.amount, null, sq.name);
+        return;
+      case 'parking':
+        if (this.s.parkingPot && this.pot > 0) {
+          const won = this.pot;
+          p.money += won; this.pot = 0;
+          this.say(`🅿️ ¡${p.name} se lleva el bote del Parking: ${money(won)}!`, 'pot', pi);
+        }
         return;
       case 'gotojail': this.sendToJail(pi); return;
       case 'chance': this.drawCard(pi, 'chance'); return;
       case 'chest': this.drawCard(pi, 'chest'); return;
-      default: return; // salida, cárcel (de visita), parking
+      default: return; // salida, cárcel (de visita)
     }
   }
 
@@ -502,8 +560,8 @@ class Game {
     const ci = order.shift();
     const c = cards[ci];
     const p = this.players[pi];
-    this.lastCard = { deck, text: c.text, player: pi };
-    this.say(`🃏 ${p.name} roba una carta de ${deck === 'chance' ? 'Suerte' : 'Fondo Común'}: «${c.text}»`);
+    this.lastCard = { deck, text: c.text, player: pi, n: ++this.cardSeq };
+    this.say(`🃏 ${p.name} roba una carta de ${deck === 'chance' ? 'Suerte' : 'Fondo Común'}: «${c.text}»`, 'card', pi);
     if (c.k === 'jailcard') { p.jailRefs.push({ deck, ci }); return; }
     order.push(ci);
     switch (c.k) {
@@ -514,7 +572,10 @@ class Game {
         this.advanceTo(pi, to, c.type === 'rail' ? { railDouble: true } : { utilTen: true });
         break;
       }
-      case 'gain': p.money += c.n; break;
+      case 'gain':
+        p.money += c.n;
+        this.say(`💰 ${p.name} cobra ${money(c.n)}.`, 'gain', pi);
+        break;
       case 'pay': this.charge(pi, c.n, null, 'carta'); break;
       case 'back': p.pos = (p.pos - c.n + 40) % 40; this.land(pi); break;
       case 'jail': this.sendToJail(pi); break;
@@ -523,7 +584,7 @@ class Game {
         this.props.forEach((st) => { if (st && st.owner === pi) { if (st.houses === 5) ho++; else h += st.houses; } });
         const cost = h * c.house + ho * c.hotel;
         if (cost > 0) this.charge(pi, cost, null, 'reparaciones');
-        else this.say(`${p.name} no tiene edificios: no paga nada.`);
+        else this.say(`${p.name} no tiene edificios: no paga nada.`, 'info', pi);
         break;
       }
       case 'payeach': this.chargeEach(pi, c.n, 'presidente de la junta'); break;
@@ -538,12 +599,13 @@ class Game {
     if (p.money >= amount) {
       p.money -= amount;
       if (to !== null) this.players[to].money += amount;
-      this.say(`💸 ${p.name} paga ${money(amount)}${to !== null ? ` a ${this.players[to].name}` : ''} (${reason}).`);
+      else this.toBank(amount);
+      this.say(`💸 ${p.name} paga ${money(amount)}${to !== null ? ` a ${this.players[to].name}` : ''} (${reason}).`, to !== null ? 'rent' : 'pay', pi, to);
       return true;
     }
     this.phase = 'debt';
     this.debt = { player: pi, amount, to, reason, each: 0, then: opts.then || null };
-    this.say(`⚠️ ${p.name} debe ${money(amount)} (${reason}) pero solo tiene ${money(p.money)}. Debe vender, hipotecar o declararse en bancarrota.`);
+    this.say(`⚠️ ${p.name} debe ${money(amount)} (${reason}) pero solo tiene ${money(p.money)}. Debe vender, hipotecar o declararse en bancarrota.`, 'debt', pi);
     return false;
   }
 
@@ -555,12 +617,12 @@ class Game {
     if (p.money >= total) {
       p.money -= total;
       others.forEach((i) => { this.players[i].money += per; });
-      this.say(`💸 ${p.name} paga ${money(per)} a cada jugador (${reason}).`);
+      this.say(`💸 ${p.name} paga ${money(per)} a cada jugador (${reason}).`, 'rent', pi);
       return true;
     }
     this.phase = 'debt';
     this.debt = { player: pi, amount: total, to: null, reason, each: per, then: null };
-    this.say(`⚠️ ${p.name} debe ${money(total)} (${reason}) pero solo tiene ${money(p.money)}.`);
+    this.say(`⚠️ ${p.name} debe ${money(total)} (${reason}) pero solo tiene ${money(p.money)}.`, 'debt', pi);
     return false;
   }
 
@@ -573,7 +635,8 @@ class Game {
     p.money -= total;
     if (d.each) this.alive().filter((i) => i !== d.player).forEach((i) => { this.players[i].money += d.each; });
     else if (d.to !== null && !this.players[d.to].bankrupt) this.players[d.to].money += total;
-    this.say(`✅ ${p.name} salda su deuda de ${money(total)}.`);
+    else this.toBank(total);
+    this.say(`✅ ${p.name} salda su deuda de ${money(total)}.`, d.to !== null ? 'rent' : 'pay', d.player, d.to);
     this.debt = null;
     this.phase = 'moving';
     if (d.then && d.then.type === 'jailMove') {
@@ -595,18 +658,19 @@ class Game {
       c.money += p.money;
       this.props.forEach((st) => { if (st && st.owner === pi) st.owner = creditor; });
       c.jailRefs.push(...p.jailRefs);
-      this.say(`💥 ${p.name} quiebra y entrega todo a ${c.name}.`);
+      this.say(`💥 ${p.name} quiebra y entrega todo a ${c.name}.`, 'bankrupt', pi, creditor);
     } else {
       this.props.forEach((st) => { if (st && st.owner === pi) { st.owner = null; st.mortgaged = false; } });
       p.jailRefs.forEach((r) => this.decks[r.deck].push(r.ci));
-      this.say(`💥 ${p.name} quiebra. Sus propiedades vuelven al banco.`);
+      this.say(`💥 ${p.name} quiebra. Sus propiedades vuelven al banco.`, 'bankrupt', pi);
     }
     p.money = 0; p.jailRefs = []; p.bankrupt = true; p.inJail = false;
+    this.outOrder.push(pi);
     if (this.trade && (this.trade.from === pi || this.trade.to === pi)) this.trade = null;
     const wasTurn = pi === this.turn;
     if (this.checkWinner()) return;
     if (wasTurn) {
-      if (this.auction) this.say(`Se cancela la subasta de ${BOARD[this.auction.square].name}.`);
+      if (this.auction) this.say(`Se cancela la subasta de ${BOARD[this.auction.square].name}.`, 'info');
       this.auction = null; this.debt = null; this.buy = null;
       this.nextTurn();
     } else if (this.auction) {
@@ -620,7 +684,7 @@ class Game {
     this.winner = al.length ? al[0] : null;
     this.phase = 'over';
     this.debt = null; this.auction = null; this.buy = null; this.trade = null;
-    if (this.winner !== null) this.say(`🏆 ¡${this.players[this.winner].name} gana la partida!`);
+    if (this.winner !== null) this.say(`🏆 ¡${this.players[this.winner].name} gana la partida!`, 'win', this.winner);
     return true;
   }
 
@@ -629,7 +693,7 @@ class Game {
     const p = this.players[this.turn];
     if (this.extraRoll && !p.inJail && !p.bankrupt) {
       this.phase = 'roll';
-      this.say(`🎲 ${p.name} vuelve a tirar por sacar dobles.`);
+      this.say(`🎲 ${p.name} vuelve a tirar por sacar dobles.`, 'double', this.turn);
     } else {
       this.phase = 'end';
     }
@@ -642,20 +706,35 @@ class Game {
     let i = this.turn;
     do { i = (i + 1) % n; } while (this.players[i].bankrupt);
     this.turn = i;
+    this.turnCount++;
     this.phase = 'roll';
     const p = this.players[i];
-    this.say(`➡️ Turno de ${p.name}${p.inJail ? ' (en la cárcel)' : ''}.`);
+    this.say(`➡️ Turno de ${p.name}${p.inJail ? ' (en la cárcel)' : ''}.`, 'turn', i);
+  }
+
+  // Patrimonio: efectivo + propiedades (hipotecadas a la mitad) + edificios.
+  worth(pi) {
+    let w = this.players[pi].money;
+    this.props.forEach((st, i) => {
+      if (!st || st.owner !== pi) return;
+      w += st.mortgaged ? BOARD[i].mortgage : BOARD[i].price;
+      if (st.houses) w += st.houses * BOARD[i].house;
+    });
+    return w;
   }
 
   pub() {
     return {
       id: this.id,
-      players: this.players.map((p) => ({
-        name: p.name, color: p.color, emoji: p.emoji, money: p.money, pos: p.pos,
+      settings: this.s,
+      players: this.players.map((p, i) => ({
+        name: p.name, piece: p.piece, color: p.color, emoji: p.emoji, money: p.money, pos: p.pos,
         inJail: p.inJail, jailTurns: p.jailTurns, jailCards: p.jailRefs.length, bankrupt: p.bankrupt,
+        worth: p.bankrupt ? 0 : this.worth(i),
       })),
       props: this.props,
       turn: this.turn,
+      turnCount: this.turnCount,
       phase: this.phase,
       dice: this.dice,
       rollSeq: this.rollSeq,
@@ -665,10 +744,12 @@ class Game {
       debt: this.debt && { player: this.debt.player, amount: this.debtTotal(), to: this.debt.to, reason: this.debt.reason, each: this.debt.each },
       trade: this.trade,
       winner: this.winner,
+      outOrder: this.outOrder,
+      pot: this.pot,
       lastCard: this.lastCard,
       log: this.log,
     };
   }
 }
 
-module.exports = { Game, CHANCE, CHEST, START_MONEY };
+module.exports = { Game, CHANCE, CHEST, PIECES, PCOLORS, cleanSettings, DEFAULTS, START_OPTIONS };

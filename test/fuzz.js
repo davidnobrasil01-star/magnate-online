@@ -2,6 +2,7 @@
 // Prueba de estrés: juega muchas partidas con acciones aleatorias (válidas e inválidas)
 // y comprueba invariantes del motor. Uso: node test/fuzz.js [partidas]
 const { Game } = require('../game');
+const { botMove, fallback } = require('../bots');
 const { BOARD, GROUPS } = require('../public/board.js');
 
 const rint = (n) => Math.floor(Math.random() * n);
@@ -56,8 +57,14 @@ function randomTrade(g) {
   });
 }
 
-function step(g) {
+function step(g, memo) {
   const t = g.turn;
+  if (g.trade && Math.random() < 0.08) g.act(g.trade.to, 'tradecounter', { give: { cash: rint(100) }, want: { cash: rint(100) } });
+  if (Math.random() < 0.5) {
+    const actor = g.trade && Math.random() < 0.5 ? g.trade.to : (g.phase === 'auction' ? g.auction.order[g.auction.cur] : t);
+    const mv = botMove(g, actor, memo);
+    if (mv) { if (g.act(actor, mv.a, mv.d)) { const fb = fallback(g, actor); if (fb) g.act(actor, fb.a, fb.d); } return; }
+  }
   // acciones "ruidosas" de cualquier jugador (muchas serán rechazadas)
   if (Math.random() < 0.15) randomTrade(g);
   if (g.trade && Math.random() < 0.6) g.act(g.trade.to, pick(['tradeaccept', 'tradeaccept', 'tradedecline']));
@@ -105,10 +112,12 @@ const N = Number(process.argv[2]) || 300;
 let finished = 0, totalSteps = 0, longest = 0;
 for (let n = 0; n < N; n++) {
   const players = 2 + rint(5);
-  const g = new Game(Array.from({ length: players }, (_, i) => 'J' + (i + 1)));
+  const settings = { startMoney: pick([1000, 1500, 2000, 3000]), parkingPot: Math.random() < 0.5, doubleGo: Math.random() < 0.5, auctions: Math.random() < 0.7, jailRent: Math.random() < 0.5 };
+  const g = new Game(Array.from({ length: players }, (_, i) => ({ name: 'J' + (i + 1), piece: (i + 2) % 6 })), settings);
+  const memo = {};
   let steps = 0;
   while (g.phase !== 'over' && steps < 40000) {
-    step(g);
+    step(g, memo);
     steps++;
     invariants(g, `partida ${n}, paso ${steps}, fase ${g.phase}`);
   }
@@ -116,3 +125,22 @@ for (let n = 0; n < N; n++) {
   totalSteps += steps; longest = Math.max(longest, steps);
 }
 console.log(`OK: ${N} partidas sin errores. Terminaron ${finished}/${N}. Pasos medios ${Math.round(totalSteps / N)}, máximo ${longest}.`);
+
+// Partidas jugadas solo por bots: deben terminar y sus decisiones no deben fallar.
+let botErrors = 0, botDone = 0;
+const BN = Math.max(50, Math.floor(N / 3));
+for (let n = 0; n < BN; n++) {
+  const g = new Game(Array.from({ length: 2 + rint(5) }, (_, i) => 'B' + i), { parkingPot: n % 2 === 0, doubleGo: n % 3 === 0 });
+  const memo = {};
+  let steps = 0;
+  while (g.phase !== 'over' && steps < 30000) {
+    const actor = g.trade ? g.trade.to : g.phase === 'auction' ? g.auction.order[g.auction.cur] : g.turn;
+    const mv = botMove(g, actor, memo);
+    let e = mv ? g.act(actor, mv.a, mv.d) : 'sin acción';
+    if (e) { botErrors++; const fb = fallback(g, actor); e = fb ? g.act(actor, fb.a, fb.d) : 'x'; if (e) throw new Error('bot atascado: ' + e + ' fase ' + g.phase); }
+    invariants(g, 'bots ' + n + ' paso ' + steps);
+    steps++;
+  }
+  if (g.phase === 'over') botDone++;
+}
+console.log('Bots: ' + BN + ' partidas, terminaron ' + botDone + ', decisiones fallidas ' + botErrors + '.');
