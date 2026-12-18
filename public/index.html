@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Magnate · Juego de mesa online</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="banner" class="hidden"></div>
+
+<section id="home" class="screen">
+  <div class="card home-card">
+    <h1>🎩 MAGNATE</h1>
+    <p class="sub">Compra, negocia y arruina a tus amigos. De 2 a 6 jugadores, online.</p>
+    <label>Tu nombre
+      <input id="name" maxlength="16" placeholder="Ej. Ana" autocomplete="off">
+    </label>
+    <button id="btnCreate" class="primary big">Crear sala nueva</button>
+    <div class="or">o únete a una sala</div>
+    <div class="row">
+      <input id="code" maxlength="4" placeholder="CÓDIGO" autocomplete="off" style="text-transform:uppercase;letter-spacing:.25em;text-align:center">
+      <button id="btnJoin" class="big">Unirme</button>
+    </div>
+  </div>
+</section>
+
+<section id="lobby" class="screen hidden">
+  <div class="card home-card">
+    <h2>Sala de espera</h2>
+    <div class="codebox"><span class="lbl">Código de sala</span><span id="lobbyCode" class="code"></span></div>
+    <div class="row">
+      <input id="shareLink" readonly>
+      <button id="btnCopy">Copiar enlace</button>
+    </div>
+    <ul id="lobbyMembers" class="members"></ul>
+    <p id="lobbyHint" class="sub"></p>
+    <button id="btnStart" class="primary big">Empezar partida</button>
+    <button id="btnLeaveLobby" class="ghost">Salir de la sala</button>
+  </div>
+</section>
+
+<section id="game" class="screen hidden">
+  <div class="layout">
+    <div id="boardWrap">
+      <div id="board">
+        <div id="center">
+          <div class="title">MAGNATE</div>
+          <div id="cTurn"></div>
+          <div id="dice"></div>
+          <div id="cMain"></div>
+          <div id="cCard"></div>
+        </div>
+      </div>
+    </div>
+    <aside id="side">
+      <div id="tradeBar"></div>
+      <div id="players" class="panel"></div>
+      <div id="mine" class="panel"></div>
+      <div class="panel">
+        <div class="tabs">
+          <button data-tab="log" class="active">Registro</button>
+          <button data-tab="chat">Chat <span id="unread" class="badge hidden"></span></button>
+        </div>
+        <div id="log"></div>
+        <div id="chatWrap" class="hidden">
+          <div id="chatLog"></div>
+          <form id="chatForm" class="row"><input id="chatInput" maxlength="200" placeholder="Escribe un mensaje…" autocomplete="off"><button>Enviar</button></form>
+        </div>
+      </div>
+      <button id="btnLeaveGame" class="ghost small">Abandonar partida</button>
+    </aside>
+  </div>
+</section>
+
+<div id="modal" class="hidden"><div id="modalBox"></div></div>
+<div id="toast"></div>
+
+<script src="config.js"></script>
+<script src="board.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

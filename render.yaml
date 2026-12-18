@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: magnate-online
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: ALLOWED_ORIGINS
+        value: https://magnate-online.web.app,https://magnate-online.firebaseapp.com

@@ -1,0 +1,13 @@
+{
+  "name": "magnate-online",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Juego de mesa de compraventa de propiedades para jugar online con amigos",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/fuzz.js"
+  },
+  "engines": { "node": ">=18" },
+  "dependencies": { "ws": "^8.18.0" }
+}
